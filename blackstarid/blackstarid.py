@@ -255,6 +255,7 @@ class BlackstarIDAmp(object):
     amp_models = {
         0x0001: 'id-tvp',
         0x0010: 'id-core',
+        0x0011: 'id-core',
     }
 
     controls = {
@@ -358,7 +359,12 @@ class BlackstarIDAmp(object):
         dev = devices[0]
         logger.debug('Device:\n' + str(dev))
 
-        dev.reset()
+        # NB: we deliberately do NOT call dev.reset() here. Resetting
+        # forces the amp to re-enumerate on the USB bus, which gives it a
+        # new device address and invalidates this handle - subsequent
+        # calls then fail with "No such device". A reset isn't required to
+        # talk to the amp (drain() below clears any stale pending data),
+        # so skipping it makes connecting reliable.
 
         # We know for this device there's only one configuration, so
         # no need to iterate through configurations below.
@@ -384,12 +390,27 @@ class BlackstarIDAmp(object):
                 # False on the second pass!
                 self.reattach_kernel[intf.bInterfaceNumber] = True
 
-        # Set the device to use the default (and only) configuration
-        dev.set_configuration()
+        # Set the device to use the default (and only) configuration.
+        # On Linux the amp is normally already configured and its
+        # USB-audio interfaces are bound to snd-usb-audio; calling
+        # set_configuration() again then raises USBError "Other error".
+        # So only set the configuration if the device isn't configured
+        # yet, otherwise leave the already-active configuration in place.
+        try:
+            dev.get_active_configuration()
+        except usb.core.USBError:
+            dev.set_configuration()
 
         # Interface 0 seems always to be the interrupt endpoint
         # interface
         interrupt_intf = cfg[0, 0] # same as cfg.interfaces()[0]
+        # Explicitly claim the interrupt interface. When we skip
+        # set_configuration() above (device already configured), PyUSB
+        # won't auto-claim the interface on the first transfer, so writes
+        # to the interrupt endpoint would time out. Claiming it here makes
+        # the connection work in both the already-configured and the
+        # freshly-configured cases.
+        usb.util.claim_interface(dev, interrupt_intf.bInterfaceNumber)
         intf_out = usb.util.find_descriptor \
                    (interrupt_intf,
                     custom_match=lambda e: \
